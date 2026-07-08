@@ -900,21 +900,23 @@ class HistoryService:
         report_language = normalize_report_language(getattr(result, "report_language", "zh"))
         labels = get_report_labels(report_language)
 
-        def _label(en: str, zh: str, ko: str) -> str:
+        def _label(en: str, zh: str, ko: str, ja: Optional[str] = None) -> str:
             if report_language == "en":
                 return en
             if report_language == "ko":
                 return ko
+            if report_language == "ja":
+                return ja if ja is not None else en
             return zh
 
-        analysis_date_label = _label("Analysis Date", "分析日期", "분석일")
-        report_time_label = _label("Report Time", "报告生成时间", "생성 시각")
-        reason_label = _label("Rationale", "操作理由", "판단 근거")
-        risk_warning_label = _label("Risk Warning", "风险提示", "리스크 경고")
-        technical_heading = _label("Technicals", "技术面", "기술적 분석")
-        ma_label = _label("Moving Averages", "均线", "이동평균")
-        volume_analysis_label = _label("Volume", "量能", "거래량")
-        news_heading = _label("News Flow", "消息面", "뉴스 흐름")
+        analysis_date_label = _label("Analysis Date", "分析日期", "분석일", "分析日")
+        report_time_label = _label("Report Time", "报告生成时间", "생성 시각", "レポート生成時刻")
+        reason_label = _label("Rationale", "操作理由", "판단 근거", "判断理由")
+        risk_warning_label = _label("Risk Warning", "风险提示", "리스크 경고", "リスク警告")
+        technical_heading = _label("Technicals", "技术面", "기술적 분석", "テクニカル分析")
+        ma_label = _label("Moving Averages", "均线", "이동평균", "移動平均線")
+        volume_analysis_label = _label("Volume", "量能", "거래량", "出来高")
+        news_heading = _label("News Flow", "消息面", "뉴스 흐름", "ニュース動向")
 
         # Escape markdown special characters in stock name
         name_escaped = self._escape_md(

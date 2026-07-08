@@ -80,12 +80,25 @@ _KO_POSTMARKET_RECAP_PATTERNS = (
 _IMMEDIATE_ACTION_MARKERS_KO = ("즉시 매수", "지금 매수", "즉시 비중확대", "즉시 매도", "지금 매도", "즉시 비중축소")
 _NEGATION_PREFIXES_KO = ("하지", "권하지 않", "금지", "삼가", "불필요", "피하", "불가", "않", "안")
 
+_JA_POSTMARKET_RECAP_PATTERNS = (
+    "本日引け後",
+    "引け後の振り返り",
+    "大引け後",
+    "明日の注目点",
+    "明日注目",
+    "本日の取引を総括",
+)
+_IMMEDIATE_ACTION_MARKERS_JA = ("即座に買い", "今すぐ買い", "即座に増し玉", "即座に売り", "今すぐ売り", "即座に減らす")
+_NEGATION_PREFIXES_JA = ("しない", "すべきでない", "禁止", "控える", "不要", "避ける", "できない", "望ましくない")
+
 
 def _recap_patterns_for(language: str) -> tuple[str, ...]:
     if language == "en":
         return _EN_POSTMARKET_RECAP_PATTERNS
     if language == "ko":
         return _KO_POSTMARKET_RECAP_PATTERNS
+    if language == "ja":
+        return _JA_POSTMARKET_RECAP_PATTERNS
     return _ZH_POSTMARKET_RECAP_PATTERNS
 
 
@@ -94,6 +107,8 @@ def _immediate_markers_for(language: str) -> tuple[str, ...]:
         return _IMMEDIATE_ACTION_MARKERS_EN
     if language == "ko":
         return _IMMEDIATE_ACTION_MARKERS_KO
+    if language == "ja":
+        return _IMMEDIATE_ACTION_MARKERS_JA
     return _IMMEDIATE_ACTION_MARKERS_ZH
 
 
@@ -102,14 +117,18 @@ def _negations_for(language: str) -> tuple[str, ...]:
         return _NEGATION_PREFIXES_EN
     if language == "ko":
         return _NEGATION_PREFIXES_KO
+    if language == "ja":
+        return _NEGATION_PREFIXES_JA
     return _NEGATION_PREFIXES_ZH
 
 
-def _reason_text(language: str, *, en: str, zh: str, ko: str) -> str:
+def _reason_text(language: str, *, en: str, zh: str, ko: str, ja: Optional[str] = None) -> str:
     if language == "en":
         return en
     if language == "ko":
         return ko
+    if language == "ja":
+        return ja if ja is not None else en
     return zh
 
 
@@ -261,6 +280,8 @@ def _phase_warning_limitations(summary: Optional[Mapping[str, Any]], *, language
         return [f"market phase warning: {item}" for item in warnings]
     if language == "ko":
         return [f"시장 단계 경고: {item}" for item in warnings]
+    if language == "ja":
+        return [f"市場フェーズ警告: {item}" for item in warnings]
     return [f"市场阶段提醒：{item}" for item in warnings]
 
 

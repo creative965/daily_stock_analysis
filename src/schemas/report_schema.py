@@ -114,6 +114,51 @@ class BattlePlan(BaseModel):
     action_checklist: Optional[List[str]] = None
 
 
+class TradePlanEntry(BaseModel):
+    """Entry price tiers for the rule-based trade plan."""
+
+    aggressive: Optional[float] = None
+    standard: Optional[float] = None
+    conservative: Optional[float] = None
+
+
+class TradePlanTargets(BaseModel):
+    """Target price tiers for the rule-based trade plan."""
+
+    short_term: Optional[float] = None
+    primary: Optional[float] = None
+
+
+class TradePlanPosition(BaseModel):
+    """Position size derived from account capital and per-trade risk %."""
+
+    risk_pct: Optional[float] = None
+    shares: Optional[int] = None
+    amount: Optional[float] = None
+
+
+class TradePlan(BaseModel):
+    """Rule-based trade plan (ATR/MA/support-resistance driven).
+
+    Every numeric field here is computed purely from OHLCV data by
+    `src.core.trade_plan.generate_trade_plan` — the LLM never generates
+    these numbers. The LLM's only role with respect to this block is an
+    optional veto (`veto`/`veto_reason`) when it identifies event risk
+    (e.g. earnings due before the stop would be hit); it must not alter
+    the price fields themselves.
+    """
+
+    entry: Optional[TradePlanEntry] = None
+    stop_loss: Optional[float] = None
+    targets: Optional[TradePlanTargets] = None
+    risk_reward: Optional[float] = None
+    position: Optional[TradePlanPosition] = None
+    rr_gate_passed: Optional[bool] = None
+    unavailable_reason: Optional[str] = None
+    veto: Optional[bool] = None
+    veto_reason: Optional[str] = None
+
+
 class PhaseDecision(BaseModel):
     """Market-phase-aware intraday decision guardrail output."""
 
@@ -223,6 +268,7 @@ class Dashboard(BaseModel):
     data_perspective: Optional[DataPerspective] = None
     intelligence: Optional[Intelligence] = None
     battle_plan: Optional[BattlePlan] = None
+    trade_plan: Optional[TradePlan] = None
     phase_decision: Optional[PhaseDecision] = None
     signal_attribution: Optional[SignalAttribution] = None
 

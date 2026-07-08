@@ -31,6 +31,7 @@ from data_provider.realtime_types import ChipDistribution
 from src.analyzer import (
     GeminiAnalyzer,
     AnalysisResult,
+    attach_trade_plan_if_needed,
     fill_price_position_if_needed,
     normalize_chip_structure_availability,
     populate_decision_action_fields,
@@ -522,7 +523,11 @@ class StockAnalysisPipeline:
                     # Issue #234: Augment with realtime for intraday MA calculation
                     if self.config.enable_realtime_quote and realtime_quote:
                         df = self._augment_historical_with_realtime(df, realtime_quote, code)
-                    trend_result = self.trend_analyzer.analyze(df, code)
+                    trend_result = self.trend_analyzer.analyze(
+                        df,
+                        code,
+                        min_liquidity_turnover=getattr(self.config, "min_liquidity_turnover", 0.0),
+                    )
                     logger.info(f"{stock_name}({code}) 趋势分析: {trend_result.trend_status.value}, "
                               f"买入信号={trend_result.buy_signal.value}, 评分={trend_result.signal_score}")
             except Exception as e:
@@ -745,6 +750,7 @@ class StockAnalysisPipeline:
             # Step 7.7: price_position fallback
             if result:
                 fill_price_position_if_needed(result, trend_result, realtime_quote)
+                attach_trade_plan_if_needed(result, trend_result, self.config)
                 action_source_advice = getattr(result, "operation_advice", None)
                 stabilize_decision_with_structure(result, trend_result, fundamental_context)
                 adjustments = apply_phase_decision_guardrails(
@@ -1378,6 +1384,7 @@ class StockAnalysisPipeline:
             # price_position fallback (same as non-agent path Step 7.7)
             if result:
                 fill_price_position_if_needed(result, trend_result, realtime_quote)
+                attach_trade_plan_if_needed(result, trend_result, self.config)
                 realtime_data = initial_context.get("realtime_quote", {})
                 if isinstance(realtime_data, dict):
                     result.current_price = realtime_data.get("price")
@@ -2123,6 +2130,14 @@ class StockAnalysisPipeline:
         trend_result: Optional[TrendAnalysisResult],
         report_language: str,
     ) -> Any:
+        # Prefer the rule-based trade_plan's ATR/MA20-derived stop_loss (single
+        # source of truth, see src/core/trade_plan.py) so this fallback and the
+        # `trade_plan` block never disagree on where the stop should sit.
+        plan = getattr(trend_result, "trade_plan", None) if trend_result else None
+        if plan is not None:
+            stop_loss = getattr(plan, "stop_loss", None)
+            if stop_loss is not None:
+                return stop_loss
         levels = getattr(trend_result, "support_levels", None) if trend_result else None
         if levels:
             return levels[0]

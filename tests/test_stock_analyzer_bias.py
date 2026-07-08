@@ -27,10 +27,19 @@ def _make_result(
     volume_status: VolumeStatus = VolumeStatus.NORMAL,
     macd_status: MACDStatus = MACDStatus.BULLISH,
     rsi_status: RSIStatus = RSIStatus.NEUTRAL,
+    rsi_12: float = 50.0,
+    rs_score: float = 5.0,
     support_ma5: bool = False,
     support_ma10: bool = False,
 ) -> TrendAnalysisResult:
-    """Build TrendAnalysisResult with defaults for _generate_signal bias branch testing."""
+    """Build TrendAnalysisResult with defaults for _generate_signal bias branch testing.
+
+    `rsi_12` drives RSI scoring (see `_generate_signal`); `rsi_status` is kept
+    for messaging-related assertions only and callers should pass a matching
+    `rsi_12` value. `rs_score` defaults to 5.0 (neutral "no benchmark data"
+    score, matching `_analyze_relative_strength`'s degrade path), since this
+    helper bypasses `analyze()`/`_analyze_relative_strength` entirely.
+    """
     return TrendAnalysisResult(
         code=code,
         trend_status=trend_status,
@@ -51,6 +60,8 @@ def _make_result(
         support_ma10=support_ma10,
         macd_status=macd_status,
         rsi_status=rsi_status,
+        rsi_12=rsi_12,
+        rs_score=rs_score,
     )
 
 
@@ -185,125 +196,142 @@ class StockAnalyzerBiasTestCase(unittest.TestCase):
         mock_get_config.return_value.bias_threshold = 5.0
         cases = [
             (
+                # trend25 + bias20 + vol12 + support10 + macd5 + rsi0 + rs5 = 77 -> "buy" band -> BUY
                 _make_result(
                     trend_status=TrendStatus.STRONG_BULL,
                     bias_ma5=-1.0,
                     volume_status=VolumeStatus.HEAVY_VOLUME_UP,
                     macd_status=MACDStatus.BULLISH,
                     rsi_status=RSIStatus.OVERBOUGHT,
+                    rsi_12=75.0,
                     support_ma5=True,
                     support_ma10=True,
                     trend_strength=75,
                 ),
-                BuySignal.STRONG_BUY,
-                80,
-                signal_key_for_score(80),
-                action_for_score(80),
-                decision_type_for_score(80),
+                BuySignal.BUY,
+                77,
+                signal_key_for_score(77),
+                action_for_score(77),
+                decision_type_for_score(77),
             ),
             (
+                # trend25 + bias4 + vol0 + support10 + macd5 + rsi6 + rs5 = 55 -> "watch" band -> WAIT
                 _make_result(
                     trend_status=TrendStatus.STRONG_BULL,
                     bias_ma5=6.0,
                     volume_status=VolumeStatus.HEAVY_VOLUME_DOWN,
                     macd_status=MACDStatus.BULLISH,
                     rsi_status=RSIStatus.STRONG_BUY,
+                    rsi_12=65.0,
                     support_ma5=True,
                     support_ma10=True,
                 ),
-                BuySignal.BUY,
-                60,
-                signal_key_for_score(60),
-                action_for_score(60),
-                decision_type_for_score(60),
+                BuySignal.WAIT,
+                55,
+                signal_key_for_score(55),
+                action_for_score(55),
+                decision_type_for_score(55),
             ),
             (
+                # trend22 + bias4 + vol0 + support0 + macd7 + rsi0 + rs5 = 38 -> "reduce" band, trend not
+                # BEAR/STRONG_BEAR -> falls through to SELL
                 _make_result(
                     trend_status=TrendStatus.BULL,
                     bias_ma5=6.0,
                     volume_status=VolumeStatus.HEAVY_VOLUME_DOWN,
                     macd_status=MACDStatus.CROSSING_UP,
                     rsi_status=RSIStatus.OVERBOUGHT,
+                    rsi_12=75.0,
                 ),
-                BuySignal.WAIT,
-                40,
-                signal_key_for_score(40),
-                action_for_score(40),
-                decision_type_for_score(40),
+                BuySignal.SELL,
+                38,
+                signal_key_for_score(38),
+                action_for_score(38),
+                decision_type_for_score(38),
             ),
             (
+                # trend25 + bias20 + vol15 + support10 + macd8 + rsi0 + rs5 = 83 -> "strong_buy" band -> STRONG_BUY
                 _make_result(
                     trend_status=TrendStatus.STRONG_BULL,
                     bias_ma5=-1.5,
                     volume_status=VolumeStatus.SHRINK_VOLUME_DOWN,
                     macd_status=MACDStatus.GOLDEN_CROSS,
                     rsi_status=RSIStatus.OVERSOLD,
+                    rsi_12=20.0,
                     support_ma5=True,
                     support_ma10=True,
                     trend_strength=75,
                 ),
                 BuySignal.STRONG_BUY,
-                97,
-                signal_key_for_score(97),
-                action_for_score(97),
-                decision_type_for_score(97),
+                83,
+                signal_key_for_score(83),
+                action_for_score(83),
+                decision_type_for_score(83),
             ),
             (
+                # trend22 + bias18 + vol10 + support5 + macd5 + rsi10 + rs5 = 75 -> "buy" band -> BUY
                 _make_result(
                     trend_status=TrendStatus.BULL,
                     bias_ma5=1.5,
                     volume_status=VolumeStatus.NORMAL,
                     macd_status=MACDStatus.BULLISH,
                     rsi_status=RSIStatus.NEUTRAL,
+                    rsi_12=50.0,
                     support_ma5=True,
                 ),
                 BuySignal.BUY,
-                72,
-                signal_key_for_score(72),
-                action_for_score(72),
-                decision_type_for_score(72),
+                75,
+                signal_key_for_score(75),
+                action_for_score(75),
+                decision_type_for_score(75),
             ),
             (
+                # trend10 + bias18 + vol10 + support0 + macd5 + rsi10 + rs5 = 58 -> "watch" band -> WAIT
                 _make_result(
                     trend_status=TrendStatus.CONSOLIDATION,
                     bias_ma5=1.5,
                     volume_status=VolumeStatus.NORMAL,
                     macd_status=MACDStatus.BULLISH,
                     rsi_status=RSIStatus.NEUTRAL,
+                    rsi_12=50.0,
                 ),
                 BuySignal.WAIT,
-                53,
-                signal_key_for_score(53),
-                action_for_score(53),
-                decision_type_for_score(53),
+                58,
+                signal_key_for_score(58),
+                action_for_score(58),
+                decision_type_for_score(58),
             ),
             (
+                # trend7 + bias4 + vol10 + support0 + macd5 + rsi0 + rs5 = 31 -> "reduce" band -> SELL
                 _make_result(
                     trend_status=TrendStatus.WEAK_BEAR,
                     bias_ma5=5.5,
                     volume_status=VolumeStatus.NORMAL,
                     macd_status=MACDStatus.BULLISH,
                     rsi_status=RSIStatus.WEAK,
+                    rsi_12=35.0,
                 ),
                 BuySignal.SELL,
-                33,
-                signal_key_for_score(33),
-                action_for_score(33),
-                decision_type_for_score(33),
+                31,
+                signal_key_for_score(31),
+                action_for_score(31),
+                decision_type_for_score(31),
             ),
             (
+                # trend3 + bias4 + vol0 + support0 + macd0 + rsi0 + rs5 = 12 -> "sell" band -> STRONG_SELL
                 _make_result(
                     trend_status=TrendStatus.BEAR,
                     bias_ma5=6.0,
                     volume_status=VolumeStatus.HEAVY_VOLUME_DOWN,
                     macd_status=MACDStatus.DEATH_CROSS,
                     rsi_status=RSIStatus.OVERBOUGHT,
+                    rsi_12=75.0,
                 ),
                 BuySignal.STRONG_SELL,
-                8,
-                signal_key_for_score(8),
-                action_for_score(8),
-                decision_type_for_score(8),
+                12,
+                signal_key_for_score(12),
+                action_for_score(12),
+                decision_type_for_score(12),
             ),
         ]
 
@@ -325,9 +353,12 @@ class StockAnalyzerBiasTestCase(unittest.TestCase):
             volume_status=VolumeStatus.SHRINK_VOLUME_DOWN,
             macd_status=MACDStatus.GOLDEN_CROSS,
             rsi_status=RSIStatus.OVERSOLD,
+            rsi_12=20.0,
             support_ma5=True,
             support_ma10=True,
         )
         self.analyzer._generate_signal(result)
-        self.assertEqual(result.signal_score, 75)
+        # trend7 + bias20 + vol15 + support10 + macd8 + rsi0 + rs5 = 65 -> "buy" band,
+        # but trend WEAK_BEAR is not in the bull set -> falls back to WAIT
+        self.assertEqual(result.signal_score, 65)
         self.assertEqual(result.buy_signal, BuySignal.WAIT)

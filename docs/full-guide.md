@@ -1423,6 +1423,39 @@ P5 在 Web `/decision-signals` 页面筛选区下方展示当前 outcome engine 
 
 普通个股历史报告详情不再内嵌展示该报告提取出的 `source_type=analysis` 信号，也不会因打开报告详情而发起 `source_report_id=<recordId>` 的信号查询；需要查看结构化 AI 建议时统一进入 `/decision-signals` 页面筛选来源报告 ID、打开 `/decision-signals?sourceReportId=<recordId>` deep link，或按股票查询。填写来源报告 ID 或使用该 URL 参数时，Web 会发起 `source_type=analysis + source_report_id=<recordId>` 的精确查询，不叠加默认 `status=active` 等其他列表筛选，以保留旧报告 best-effort 懒回填语义。
 
+### 规则化交易计划（trade_plan）
+
+`dashboard.trade_plan` 是一个独立于 `dashboard.battle_plan.sniper_points` 的新字段，其入场价/止损价/目标价/风险回报比/仓位测算全部由 `src/core/trade_plan.py` 的纯函数根据 OHLCV 计算得出（`StockTrendAnalyzer` 在 `src/stock_analyzer.py` 中调用），LLM 不参与这些数字的生成；LLM 在该字段唯一可写的是 `veto`/`veto_reason`，用于在识别到明确事件风险（如止损可能被触及前有业绩发布、停牌复牌）时否决该计划，不能填写或篡改价格数字——即使模型输出了价格，`attach_trade_plan_if_needed`（`src/analyzer.py`）也会用计算值整体覆盖，只保留 `veto`/`veto_reason`。这与既有的 `battle_plan.sniper_points`（LLM 生成的自由文本狙击点）是两个独立字段，互不替代；`_stop_loss_fallback_from_trend`（`src/core/pipeline.py`）在 `sniper_points.stop_loss` 缺失时会优先复用 `trade_plan.stop_loss`，而不是重新计算一套止损逻辑。
+
+计算公式（均基于已有技术指标，新增 ATR(14) 采用 Wilder's 口径，与 RSI 同一算法风格）：
+
+```
+standard_entry     = MA5
+conservative_entry = max(MA10, 现价 − 1.0 × ATR14)
+aggressive_entry   = 现价（仅当 buy_signal=强烈买入 且乖离率(MA5) ≤ 2% 时给出，否则为 null）
+
+stop_loss = min(MA20, standard_entry − 1.5 × ATR14)
+
+target_short_term = 近20日最高价（若已跌破现价则回退为 standard_entry + 2×ATR14）
+target_2R          = standard_entry + (standard_entry − stop_loss) × 2
+target_atr         = standard_entry + 2.0 × ATR14
+target_primary     = max(target_2R, target_atr)
+
+risk_reward = (target_short_term − standard_entry) / (standard_entry − stop_loss)
+```
+
+`standard_entry − stop_loss ≤ 0`（例如 MA20 已跌破入场价）时无法给出有效计划，`trade_plan` 返回 `{"unavailable_reason": "...", "veto": ..., "veto_reason": ...}`，不编造数字。
+
+**风险回报比闸门（RR Gate）**：`risk_reward < RR_GATE_MIN_RATIO`（默认 1.5，环境变量 `RR_GATE_MIN_RATIO`）时，`StockTrendAnalyzer` 会将买入/强烈买入信号强制降级为观望，并写入 `risk_factors`，与评分高低无关；对应实现见 `src/schemas/decision_scale.py` 的 `apply_rr_gate`/`passes_rr_gate`。
+
+**仓位测算**：`shares = (总资金 × 单笔风险占比%) ÷ (standard_entry − stop_loss)`，向下取整到最小交易单位；总资金和风险占比分别由 `TRADE_PLAN_ACCOUNT_CAPITAL`（默认 0，即未配置时仓位测算返回 0 股）和 `TRADE_PLAN_DEFAULT_RISK_PCT`（默认 1.0）配置，货币单位与股票所在市场一致，暂不做多市场汇率归一化。
+
+**评分权重同步调整**（`StockTrendAnalyzer._generate_signal`，满分 100 不变）：趋势 30→25 分（现价低于 MA60 的长期下降趋势中封顶 12 分）；MACD 15→10 分（与趋势信息重叠，权重下调）；RSI 10 分改为 40-60 健康区间最高、>70 超买或 <40 动能不足得 0 分（不再对超卖做逆势加分，避免与"多头排列才买"的顺势原则矛盾）；新增相对强度（对基准指数 20 日收益率差）10 分，无基准数据时按中性分（5 分）计。
+
+**已知边界（本次未覆盖，非全部到位）**：
+- 相对强度评分和大盘趋势闸门（基准指数收于 MA200 下方时降级买入信号）需要调用方传入 `benchmark_df`（`StockTrendAnalyzer.analyze()` 的可选参数）；当前 `src/core/pipeline.py` 的主分析流程尚未接入多市场基准指数的历史序列拉取，因此这两项在生产路径中目前按"无基准数据"的中性/跳过路径运行,仅在显式传入 `benchmark_df` 时才会生效（例如测试或未来的批量分析入口）。
+- 流动性闸门（`MIN_LIQUIDITY_TURNOVER`）已接入主分析流程，按单只股票的 20 日平均成交额生效；尚未做到"从分析目标列表中预先剔除"（不产生该股票的完整报告），而是在报告内将买入信号降级为观望并保留完整技术面数据供人工核查。
+
 ## 回测功能
 
 回测模块自动对历史 AI 分析记录进行事后验证，评估分析建议的准确性。

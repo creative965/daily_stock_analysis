@@ -9,6 +9,12 @@ from typing import Any, Optional
 
 CANONICAL_DECISION_SCALE_VERSION = "decision-scale-v1"
 
+# Risk/reward gate: a directional score alone does not guarantee a favorable
+# entry. When the rule-based trade_plan's risk/reward ratio falls below this
+# threshold, `buy`/`strong_buy` bands are force-downgraded to `watch`
+# regardless of score (see `apply_rr_gate`).
+RR_GATE_MIN_RATIO = 1.5
+
 
 @dataclass(frozen=True)
 class DecisionScaleBand:
@@ -64,6 +70,46 @@ def decision_band_for_score(value: Any) -> Optional[DecisionScaleBand]:
         if band.min_score <= score <= band.max_score:
             return band
     return None
+
+
+_WATCH_BAND: DecisionScaleBand = next(
+    band for band in CANONICAL_DECISION_SCALE if band.signal_key == "watch"
+)
+
+
+def passes_rr_gate(risk_reward: Any, min_ratio: float = RR_GATE_MIN_RATIO) -> bool:
+    """Return True when a risk/reward ratio clears the minimum bar.
+
+    A missing or non-numeric ``risk_reward`` (e.g. trade_plan could not be
+    computed) does not fail the gate — it simply has nothing to gate on.
+    """
+
+    try:
+        ratio = float(risk_reward)
+    except (TypeError, ValueError):
+        return True
+    if ratio != ratio:  # NaN
+        return True
+    return ratio >= min_ratio
+
+
+def apply_rr_gate(
+    band: Optional[DecisionScaleBand],
+    risk_reward: Any,
+    min_ratio: float = RR_GATE_MIN_RATIO,
+) -> Optional[DecisionScaleBand]:
+    """Force-downgrade a `buy`/`strong_buy` band to `watch` when RR < min_ratio.
+
+    Score alone says "the setup looks attractive"; the RR gate additionally
+    requires that the computed trade_plan offers a favorable risk/reward
+    before allowing an actionable buy signal through.
+    """
+
+    if band is None or band.signal_key not in {"strong_buy", "buy"}:
+        return band
+    if passes_rr_gate(risk_reward, min_ratio):
+        return band
+    return _WATCH_BAND
 
 
 def signal_key_for_score(value: Any) -> Optional[str]:

@@ -98,6 +98,7 @@ from src.schemas.decision_scale import (
     score_band_metadata,
 )
 from src.schemas.report_schema import AnalysisReportSchema
+from src.core.trade_plan import calculate_position_size
 from src.market_context import detect_market, get_market_role, get_market_guidelines
 from src.services.daily_market_context import format_daily_market_context_prompt_section
 from src.market_phase_prompt import format_market_phase_prompt_section
@@ -987,6 +988,68 @@ def fill_price_position_if_needed(
             logger.info("[price_position] Filled placeholder fields from computed data")
     except Exception as e:
         logger.warning("[price_position] Fill failed, skipping: %s", e)
+
+
+def attach_trade_plan_if_needed(
+    result: "AnalysisResult",
+    trend_result: Any = None,
+    config: Any = None,
+) -> None:
+    """Attach the rule-based `trade_plan` (ATR/MA/support-resistance driven) to the dashboard.
+
+    Every price/position number here comes from `trend_result.trade_plan`
+    (`src/core/trade_plan.py`, computed inside `StockTrendAnalyzer`) — the
+    LLM is never asked to produce these prices, and this function always
+    overwrites any price fields the LLM may have hallucinated into
+    `dashboard.trade_plan`. The LLM's only legitimate contribution to this
+    block is `veto`/`veto_reason` (e.g. flagging that earnings are due
+    before the stop would be hit); those two fields are preserved from the
+    LLM's raw output, if present, before the computed numbers replace
+    everything else. This is independent of the existing LLM-generated
+    `battle_plan.sniper_points` block and does not replace it.
+    """
+    if not result or not trend_result:
+        return
+    try:
+        cfg = config or get_config()
+        tr = trend_result if isinstance(trend_result, dict) else (
+            trend_result.__dict__ if hasattr(trend_result, "__dict__") else {}
+        )
+        plan = tr.get("trade_plan")
+
+        if not result.dashboard:
+            result.dashboard = {}
+        dash = result.dashboard
+
+        existing = dash.get("trade_plan")
+        veto = existing.get("veto") if isinstance(existing, dict) else None
+        veto_reason = existing.get("veto_reason") if isinstance(existing, dict) else None
+
+        if plan is None:
+            # No sound rule-based plan (insufficient ATR/MA data) — strip any
+            # LLM-fabricated price fields rather than leaving them in place.
+            dash["trade_plan"] = {
+                "unavailable_reason": "ATR/MA数据不足，无法生成规则化交易计划",
+                "veto": bool(veto) if veto is not None else False,
+                "veto_reason": veto_reason if veto else None,
+            }
+            return
+
+        plan_dict = plan.to_dict() if hasattr(plan, "to_dict") else dict(plan)
+
+        position = calculate_position_size(
+            capital=getattr(cfg, "trade_plan_account_capital", 0.0) or 0.0,
+            entry=plan_dict["entry"]["standard"],
+            stop_loss=plan_dict["stop_loss"],
+            risk_pct=getattr(cfg, "trade_plan_default_risk_pct", 1.0),
+        )
+        plan_dict["position"] = position.to_dict()
+        plan_dict["veto"] = bool(veto) if veto is not None else False
+        plan_dict["veto_reason"] = veto_reason if veto else None
+
+        dash["trade_plan"] = plan_dict
+    except Exception as e:
+        logger.warning("[trade_plan] Attach failed, skipping: %s", e)
 
 
 def stabilize_decision_with_structure(
@@ -1972,6 +2035,11 @@ class GeminiAnalyzer:
             ]
         },
 
+        "trade_plan": {
+            "veto": false,
+            "veto_reason": null
+        },
+
         "phase_decision": {
             "phase_context": {"phase": "premarket/intraday/lunch_break/closing_auction/postmarket/non_trading/unknown"},
             "action_window": "盘前计划/盘中跟踪/午间确认/收盘前风控/盘后复盘/非交易日观察",
@@ -2063,7 +2131,8 @@ class GeminiAnalyzer:
 - 只有在跌破关键支撑、主力资金持续流出或风险显著放大时，才能给出卖出/减仓。
 - 必须输出 `dashboard.phase_decision` 七字段；盘中/午休/临近收盘要给出当前动作、观察条件和下一次检查点。
 - 建议输出可选展示字段 `dashboard.signal_attribution` 六字段；解释推荐理由的构成，包括技术指标、新闻舆情、基本面、市场环境的贡献度，以及最强看多/看空信号。
-- 盘前、非交易日或未知阶段不得伪造今日盘中走势；quote/daily_bars/technical 存在 stale、fallback、missing、fetch_failed、partial 或 estimated 时，`confidence_level` 不得为高。"""
+- 盘前、非交易日或未知阶段不得伪造今日盘中走势；quote/daily_bars/technical 存在 stale、fallback、missing、fetch_failed、partial 或 estimated 时，`confidence_level` 不得为高。
+- `dashboard.trade_plan` 的入场价/止损价/目标价/风险回报比/仓位由规则化计算生成，不由你输出，你也不得在该字段填写任何价格数字。你在该字段唯一可写的是 `veto`/`veto_reason`：仅当你判断有明确事件风险（如止损可能被触及前有业绩发布、停牌复牌、重大公告等）导致该计划不宜执行时，才设置 `veto: true` 并给出 `veto_reason`；否则保持 `veto: false, veto_reason: null`。"""
 
     SYSTEM_PROMPT = """你是一位{market_placeholder}投资分析师，负责生成专业的【决策仪表盘】分析报告。
 
@@ -2160,6 +2229,11 @@ class GeminiAnalyzer:
             ]
         },
 
+        "trade_plan": {
+            "veto": false,
+            "veto_reason": null
+        },
+
         "phase_decision": {
             "phase_context": {"phase": "premarket/intraday/lunch_break/closing_auction/postmarket/non_trading/unknown"},
             "action_window": "盘前计划/盘中跟踪/午间确认/收盘前风控/盘后复盘/非交易日观察",
@@ -2249,7 +2323,8 @@ class GeminiAnalyzer:
 - 只有在跌破关键支撑、主力资金持续流出或风险显著放大时，才能给出卖出/减仓。
 - 必须输出 `dashboard.phase_decision` 七字段；盘中/午休/临近收盘要给出当前动作、观察条件和下一次检查点。
 - 建议输出可选展示字段 `dashboard.signal_attribution` 六字段；解释推荐理由的构成，包括技术指标、新闻舆情、基本面、市场环境的贡献度，以及最强看多/看空信号。
-- 盘前、非交易日或未知阶段不得伪造今日盘中走势；quote/daily_bars/technical 存在 stale、fallback、missing、fetch_failed、partial 或 estimated 时，`confidence_level` 不得为高。"""
+- 盘前、非交易日或未知阶段不得伪造今日盘中走势；quote/daily_bars/technical 存在 stale、fallback、missing、fetch_failed、partial 或 estimated 时，`confidence_level` 不得为高。
+- `dashboard.trade_plan` 的入场价/止损价/目标价/风险回报比/仓位由规则化计算生成，不由你输出，你也不得在该字段填写任何价格数字。你在该字段唯一可写的是 `veto`/`veto_reason`：仅当你判断有明确事件风险（如止损可能被触及前有业绩发布、停牌复牌、重大公告等）导致该计划不宜执行时，才设置 `veto: true` 并给出 `veto_reason`；否则保持 `veto: false, veto_reason: null`。"""
 
     TEXT_SYSTEM_PROMPT = """你是一位专业的股票分析助手。
 

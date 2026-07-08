@@ -62,12 +62,42 @@ class EmailSender:
             'sender_name': getattr(config, 'email_sender_name', 'daily_stock_analysis股票分析助手'),
             'password': config.email_password,
             'receivers': config.email_receivers or ([config.email_sender] if config.email_sender else []),
+            'smtp_host': getattr(config, 'email_smtp_host', None),
+            'smtp_port': getattr(config, 'email_smtp_port', None),
+            'smtp_ssl': getattr(config, 'email_smtp_ssl', True),
         }
         self._stock_email_groups = getattr(config, 'stock_email_groups', None) or []
         
     def _is_email_configured(self) -> bool:
         """检查邮件配置是否完整（只需邮箱和授权码）"""
         return bool(self._email_config['sender'] and self._email_config['password'])
+
+    def _resolve_smtp_config(self, sender: str) -> tuple:
+        """解析发件邮箱对应的 SMTP server/port/ssl。
+
+        优先级：EMAIL_SMTP_HOST 显式配置 > 内置域名识别（SMTP_CONFIGS）>
+        按域名猜测的通用兜底（smtp.<domain>:465，可能对自定义域名无效）。
+        """
+        custom_host = self._email_config.get('smtp_host')
+        if custom_host:
+            smtp_port = self._email_config.get('smtp_port') or 465
+            use_ssl = self._email_config.get('smtp_ssl', True)
+            logger.info(f"使用自定义 SMTP 配置: {custom_host}:{smtp_port}")
+            return custom_host, smtp_port, use_ssl
+
+        domain = sender.split('@')[-1].lower()
+        smtp_config = SMTP_CONFIGS.get(domain)
+        if smtp_config:
+            logger.info(f"自动识别邮箱类型: {domain} -> {smtp_config['server']}:{smtp_config['port']}")
+            return smtp_config['server'], smtp_config['port'], smtp_config['ssl']
+
+        smtp_server = f"smtp.{domain}"
+        smtp_port = 465
+        logger.warning(
+            f"未知邮箱类型 {domain}，尝试通用配置: {smtp_server}:{smtp_port}"
+            "（如猜测无效，请设置 EMAIL_SMTP_HOST/EMAIL_SMTP_PORT/EMAIL_SMTP_SSL 手动指定）"
+        )
+        return smtp_server, smtp_port, True
     
     def get_receivers_for_stocks(self, stock_codes: List[str]) -> List[str]:
         """
@@ -180,21 +210,7 @@ class EmailSender:
             msg.attach(text_part)
             msg.attach(html_part)
             
-            # 自动识别 SMTP 配置
-            domain = sender.split('@')[-1].lower()
-            smtp_config = SMTP_CONFIGS.get(domain)
-            
-            if smtp_config:
-                smtp_server = smtp_config['server']
-                smtp_port = smtp_config['port']
-                use_ssl = smtp_config['ssl']
-                logger.info(f"自动识别邮箱类型: {domain} -> {smtp_server}:{smtp_port}")
-            else:
-                # 未知邮箱，尝试通用配置
-                smtp_server = f"smtp.{domain}"
-                smtp_port = 465
-                use_ssl = True
-                logger.warning(f"未知邮箱类型 {domain}，尝试通用配置: {smtp_server}:{smtp_port}")
+            smtp_server, smtp_port, use_ssl = self._resolve_smtp_config(sender)
             
             # 根据配置选择连接方式
             if use_ssl:
@@ -255,14 +271,7 @@ class EmailSender:
             img_part.add_header('Content-ID', '<report-image>')
             msg.attach(img_part)
 
-            domain = sender.split('@')[-1].lower()
-            smtp_config = SMTP_CONFIGS.get(domain)
-            if smtp_config:
-                smtp_server, smtp_port = smtp_config['server'], smtp_config['port']
-                use_ssl = smtp_config['ssl']
-            else:
-                smtp_server, smtp_port = f"smtp.{domain}", 465
-                use_ssl = True
+            smtp_server, smtp_port, use_ssl = self._resolve_smtp_config(sender)
 
             if use_ssl:
                 server = smtplib.SMTP_SSL(smtp_server, smtp_port, timeout=30)

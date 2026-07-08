@@ -890,11 +890,14 @@ class Config:
     telegram_chat_id: Optional[str] = None  # Chat ID
     telegram_message_thread_id: Optional[str] = None  # Topic ID (Message Thread ID) for groups
     
-    # 邮件配置（只需邮箱和授权码，SMTP 自动识别）
+    # 邮件配置（只需邮箱和授权码，SMTP 自动识别；未内置识别的自定义域名可用下方 EMAIL_SMTP_* 手动指定）
     email_sender: Optional[str] = None  # 发件人邮箱
     email_sender_name: str = "daily_stock_analysis股票分析助手"  # 发件人显示名称
     email_password: Optional[str] = None  # 邮箱密码/授权码
     email_receivers: List[str] = field(default_factory=list)  # 收件人列表（留空则发给自己）
+    email_smtp_host: Optional[str] = None  # 自定义 SMTP 服务器地址，设置后跳过按域名自动识别
+    email_smtp_port: Optional[int] = None  # 自定义 SMTP 端口，配合 EMAIL_SMTP_HOST 使用，默认 465
+    email_smtp_ssl: bool = True  # 自定义 SMTP 是否使用 SSL（465 常见），设为 false 则使用 STARTTLS（587 常见）
 
     # Stock-to-email group routing (Issue #268): STOCK_GROUP_N + EMAIL_GROUP_N
     # When configured, each group's report is sent to that group's emails only.
@@ -1827,6 +1830,11 @@ class Config:
             email_sender_name=os.getenv('EMAIL_SENDER_NAME', 'daily_stock_analysis股票分析助手'),
             email_password=os.getenv('EMAIL_PASSWORD'),
             email_receivers=[r.strip() for r in os.getenv('EMAIL_RECEIVERS', '').split(',') if r.strip()],
+            email_smtp_host=(os.getenv('EMAIL_SMTP_HOST') or '').strip() or None,
+            email_smtp_port=parse_env_int(
+                os.getenv('EMAIL_SMTP_PORT'), 465, field_name='EMAIL_SMTP_PORT', minimum=1, maximum=65535,
+            ) if os.getenv('EMAIL_SMTP_PORT') else None,
+            email_smtp_ssl=parse_env_bool(os.getenv('EMAIL_SMTP_SSL'), True),
             stock_email_groups=cls._parse_stock_email_groups(),
             pushover_user_key=os.getenv('PUSHOVER_USER_KEY'),
             pushover_api_token=os.getenv('PUSHOVER_API_TOKEN'),

@@ -106,13 +106,21 @@ from src.market_phase_prompt import format_market_phase_prompt_section
 logger = logging.getLogger(__name__)
 
 
-def _localized_text(language: Any, *, en: str, zh: str, ko: str) -> str:
-    """Pick a deterministic fallback string for the report language (zh/en/ko)."""
+def _localized_text(language: Any, *, en: str, zh: str, ko: str, ja: Optional[str] = None) -> str:
+    """Pick a deterministic fallback string for the report language (zh/en/ko/ja).
+
+    `ja` falls back to `en` when not supplied at a given call site, matching
+    this codebase's existing precedent of reusing English scaffolding for
+    languages without a fully translated fallback (see
+    `normalize_analysis_context_pack_language`).
+    """
     normalized = normalize_report_language(language)
     if normalized == "en":
         return en
     if normalized == "ko":
         return ko
+    if normalized == "ja":
+        return ja if ja is not None else en
     return zh
 
 
@@ -247,8 +255,8 @@ def _legacy_audit_marker_specs(
     add("stock_code", code)
     add("stock_name", stock_name)
     add("analysis_date", context.get("date"))
-    add("market_phase", "## Market Phase Context" if report_language in ("en", "ko") else "## 市场阶段上下文")
-    add("daily_market_context", "## Daily Market Context" if report_language in ("en", "ko") else "## 大盘环境摘要")
+    add("market_phase", "## Market Phase Context" if report_language in ("en", "ko", "ja") else "## 市场阶段上下文")
+    add("daily_market_context", "## Daily Market Context" if report_language in ("en", "ko", "ja") else "## 大盘环境摘要")
     add("analysis_context_pack", analysis_context_pack_summary)
     add("quote", "## 📈 技术面数据")
     add("news_context", "## 📰 舆情情报" if news_context else None)
@@ -1600,8 +1608,15 @@ def _set_structural_hold_wording(
             "shakeout": "흔들기 관찰",
             "hold": "보유 관찰",
         },
+        "ja": {
+            "range": "レンジ内様子見",
+            "shakeout": "調整局面の観察",
+            "hold": "保有しつつ様子見",
+        },
     }
-    advice_default = {"zh": "持有观察", "en": "Hold and watch", "ko": "보유 관찰"}.get(language, "Hold and watch")
+    advice_default = {
+        "zh": "持有观察", "en": "Hold and watch", "ko": "보유 관찰", "ja": "保有しつつ様子見",
+    }.get(language, "Hold and watch")
     advice = advice_map.get(language, advice_map["en"]).get(advice_key, advice_default)
     reason_templates = {
         "zh": {
@@ -1628,6 +1643,14 @@ def _set_structural_hold_wording(
             "hold_shakeout": "가격이 지지선 부근까지 눌렸지만 유출이 확인되지 않아 흔들기 관찰로 처리하는 것이 적절합니다.",
             "hold_mid_range": "가격이 지지선과 저항선 사이이고 자금 흐름이 불명확해 박스권 관망이 더 실행 가능합니다.",
         },
+        "ja": {
+            "buy_near_resistance": "価格が抵抗線に接近しており、主力資金の流入が確認できていないため、短期反発だけで追随買いするのは適切ではありません。",
+            "buy_with_outflow": "主力資金の流出が買いの結論と矛盾するため、支持線の確認または資金の再流入を待つ必要があります。",
+            "sell_near_support": "価格が支持線に近く、継続的な資金流出が見られないため、1日の下落だけで売却するのは時期尚早です。",
+            "sell_with_inflow": "主力資金の流入が売りの結論と矛盾するため、まずは保有・観察とし、支持線割れを注視してください。",
+            "hold_shakeout": "価格が支持線付近まで押し目を作りましたが、資金流出は確認されていないため、調整局面の観察として扱うのが適切です。",
+            "hold_mid_range": "価格が支持線と抵抗線の間にあり資金フローが不明確なため、レンジ内様子見の方が実行可能です。",
+        },
     }
     reason = reason_templates.get(language, reason_templates["en"]).get(reason_key, "")
     if calibrate_score:
@@ -1641,6 +1664,8 @@ def _set_structural_hold_wording(
             result.trend_prediction = "Sideways"
         elif language == "ko":
             result.trend_prediction = "횡보"
+        elif language == "ja":
+            result.trend_prediction = "もみ合い"
 
     if language == "zh":
         no_position = "空仓先不追涨杀跌，等待支撑确认、放量突破或资金回流后再行动。"
@@ -1648,6 +1673,9 @@ def _set_structural_hold_wording(
     elif language == "ko":
         no_position = "현금 보유 시 추격·투매를 삼가고 지지 확인·대량 돌파·자금 재유입 후 행동하세요."
         has_position = "보유 시 핵심 지지선을 리스크 관리선으로 삼고, 이탈 전까지 관찰과 분할 관리 위주로 대응하세요."
+    elif language == "ja":
+        no_position = "現金保有中は高値追いや投げ売りを避け、支持線の確認・出来高を伴う突破・資金の再流入を待ってから行動してください。"
+        has_position = "保有中は主要な支持線をリスク管理ラインとし、割り込むまでは様子見と分割でのポジション調整を中心に対応してください。"
     else:
         no_position = "Do not chase or panic; wait for support confirmation, breakout, or renewed inflow."
         has_position = "Use key support as the risk line and manage position size unless support fails."
@@ -2459,6 +2487,17 @@ class GeminiAnalyzer:
 - `decision_type` must remain `buy|hold|sell`.
 - All human-readable JSON values must be written in Korean (한국어).
 - Use the common Korean or original listed company name when confident; do not invent one.
+- This includes `stock_name`, `trend_prediction`, `operation_advice`, `confidence_level`, nested dashboard text, checklist items, and all narrative summaries.
+"""
+        if lang == "ja":
+            return base_prompt + """
+
+## Output Language (highest priority)
+
+- Keep all JSON keys unchanged.
+- `decision_type` must remain `buy|hold|sell`.
+- All human-readable JSON values must be written in Japanese (日本語).
+- Use the common Japanese company name when you are confident; otherwise keep the original listed company name instead of inventing one.
 - This includes `stock_name`, `trend_prediction`, `operation_advice`, `confidence_level`, nested dashboard text, checklist items, and all narrative summaries.
 """
         return base_prompt + """
@@ -3497,6 +3536,15 @@ class GeminiAnalyzer:
                     f"{field}={requested_backend} ({reason})를 확인하거나 유효한 "
                     "백엔드/폴백을 설정한 뒤 다시 시도하세요."
                 )
+            elif report_language == "ja":
+                summary = (
+                    "生成バックエンドを起動できないため、AI分析は利用できません: "
+                    f"{backend_error.error_code.value}。"
+                )
+                risk_warning = (
+                    f"{field}={requested_backend}（{reason}）を確認するか、"
+                    "有効なバックエンド/フォールバックを設定してから再試行してください。"
+                )
             else:
                 summary = (
                     "AI 分析功能不可用：生成后端无法启动，"
@@ -4008,7 +4056,7 @@ class GeminiAnalyzer:
             chip_instruction = (
                 "Do not fabricate profit ratio, average cost, or concentration. Mention chip data "
                 "unavailability only once in the report; do not repeat per-field no-data text in `chip_structure`."
-                if report_language in ("en", "ko")
+                if report_language in ("en", "ko", "ja")
                 else "请勿编造获利比例、平均成本或集中度；报告中只说明一次筹码数据不可用，不要把“数据缺失，无法判断”逐字段重复写入 `chip_structure`。"
             )
             prompt += f"""
@@ -4227,6 +4275,17 @@ class GeminiAnalyzer:
 - Use the common Korean or original listed company name when you are confident. If not, keep the listed company name rather than inventing one.
 - When data is missing, explain it in Korean instead of Chinese.
 """
+        elif report_language == "ja":
+            prompt += """
+
+### Output language requirements (highest priority)
+- Keep every JSON key exactly as defined above; do not translate keys.
+- `decision_type` must remain `buy`, `hold`, or `sell`.
+- All human-readable JSON values must be in Japanese (日本語).
+- This includes `stock_name`, `trend_prediction`, `operation_advice`, `confidence_level`, all nested dashboard text, checklist items, and every summary field.
+- Use the common Japanese or original listed company name when you are confident. If not, keep the listed company name rather than inventing one.
+- When data is missing, explain it in Japanese instead of Chinese.
+"""
         else:
             prompt += f"""
 
@@ -4339,7 +4398,7 @@ class GeminiAnalyzer:
     def _build_integrity_complement_prompt(self, missing_fields: List[str], report_language: str = "zh") -> str:
         """Build complement instruction for missing mandatory fields."""
         report_language = normalize_report_language(report_language)
-        if report_language in ("en", "ko"):
+        if report_language in ("en", "ko", "ja"):
             lines = ["### Completion requirements: fill the missing mandatory fields below and output the full JSON again:"]
             for f in missing_fields:
                 if f == "sentiment_score":
@@ -4410,7 +4469,7 @@ class GeminiAnalyzer:
         """Build retry prompt using the previous response as the complement baseline."""
         complement = self._build_integrity_complement_prompt(missing_fields, report_language=report_language)
         previous_output = previous_response.strip()
-        if normalize_report_language(report_language) in ("en", "ko"):
+        if normalize_report_language(report_language) in ("en", "ko", "ja"):
             prefix = "### The previous output is below. Complete the missing fields based on that output and return the full JSON again. Do not omit existing fields:"
         else:
             prefix = "### 上一次输出如下，请在该输出基础上补齐缺失字段，并重新输出完整 JSON。不要省略已有字段："

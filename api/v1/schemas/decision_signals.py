@@ -54,7 +54,7 @@ class DecisionSignalCreateRequest(BaseModel):
     status: Optional[DecisionSignalStatus] = None
     expires_at: Optional[datetime] = None
     metadata: Optional[Dict[str, Any]] = None
-    report_language: Optional[Literal["zh", "en", "ko"]] = None
+    report_language: Optional[Literal["zh", "en", "ko", "ja"]] = None
 
 
 class DecisionSignalReassessRequest(BaseModel):

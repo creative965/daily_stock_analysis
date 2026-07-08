@@ -18,7 +18,7 @@
 
 import logging
 from dataclasses import dataclass, field
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional
 from enum import Enum
 
 import pandas as pd
@@ -26,6 +26,7 @@ import numpy as np
 
 from src.config import get_config
 from src.schemas.decision_scale import signal_key_for_score
+from src.core.trade_plan import generate_trade_plan
 
 logger = logging.getLogger(__name__)
 
@@ -112,6 +113,7 @@ class TrendAnalysisResult:
     support_ma10: bool = False       # MA10 是否构成支撑
     resistance_levels: List[float] = field(default_factory=list)
     support_levels: List[float] = field(default_factory=list)
+    recent_high_20d: float = 0.0     # 近20日最高价（trade_plan 短期目标位来源）
 
     # MACD 指标
     macd_dif: float = 0.0          # DIF 快线
@@ -126,6 +128,24 @@ class TrendAnalysisResult:
     rsi_24: float = 0.0             # RSI(24) 长期
     rsi_status: RSIStatus = RSIStatus.NEUTRAL
     rsi_signal: str = ""              # RSI 信号描述
+
+    # ATR 指标（用于 trade_plan 止损/目标位计算）
+    atr14: float = 0.0              # ATR(14)
+
+    # 相对强度（对基准指数，20日收益率差）
+    rs_return_diff: Any = None       # 个股20日收益率 - 指数20日收益率（%），无基准数据时为 None
+    rs_score: float = 0.0            # 相对强度得分 0-10（无基准数据时按中性 5 分计）
+
+    # 地合いゲート（大盘趋势闸门）
+    market_gate_triggered: bool = False   # 基准指数收于 MA200 下方时触发，弱地合い降级买入信号
+    market_gate_checked: bool = False     # 是否具备基准数据以完成闸门检查
+
+    # 流动性闸门（20日平均成交额）
+    avg_turnover_20d: float = 0.0
+    liquidity_excluded: bool = False      # 成交额低于阈值时排除买入信号
+
+    # 规则化交易计划（ATR/MA/支撑压力驱动，非 LLM 生成，见 src/core/trade_plan.py）
+    trade_plan: Any = None           # Optional[TradePlan]
 
     # 买入信号
     buy_signal: BuySignal = BuySignal.WAIT
@@ -166,6 +186,14 @@ class TrendAnalysisResult:
             'rsi_24': self.rsi_24,
             'rsi_status': self.rsi_status.value,
             'rsi_signal': self.rsi_signal,
+            'atr14': self.atr14,
+            'rs_return_diff': self.rs_return_diff,
+            'rs_score': self.rs_score,
+            'market_gate_triggered': self.market_gate_triggered,
+            'market_gate_checked': self.market_gate_checked,
+            'avg_turnover_20d': self.avg_turnover_20d,
+            'liquidity_excluded': self.liquidity_excluded,
+            'trade_plan': self.trade_plan.to_dict() if self.trade_plan else None,
         }
 
 
@@ -198,38 +226,61 @@ class StockTrendAnalyzer:
     RSI_LONG = 24              # 长期RSI周期
     RSI_OVERBOUGHT = 70        # 超买阈值
     RSI_OVERSOLD = 30          # 超卖阈值
-    
+
+    # ATR 参数
+    ATR_PERIOD = 14             # ATR 周期
+
+    # 相对强度参数
+    RS_LOOKBACK_DAYS = 20       # 相对强度回看窗口（交易日）
+    RS_FULL_SCORE_DIFF_PCT = 5.0  # 跑赢基准指数达到该百分比时相对强度得满分
+
+    # 大盘趋势闸门参数
+    MARKET_GATE_MA_PERIOD = 200  # 基准指数 MA 周期
+
     def __init__(self):
         """初始化分析器"""
         pass
-    
-    def analyze(self, df: pd.DataFrame, code: str) -> TrendAnalysisResult:
+
+    def analyze(
+        self,
+        df: pd.DataFrame,
+        code: str,
+        benchmark_df: Optional[pd.DataFrame] = None,
+        min_liquidity_turnover: float = 0.0,
+    ) -> TrendAnalysisResult:
         """
         分析股票趋势
-        
+
         Args:
             df: 包含 OHLCV 数据的 DataFrame
             code: 股票代码
-            
+            benchmark_df: 可选，基准指数的 OHLCV DataFrame（含 date/close 列）。
+                用于计算相对强度得分和大盘趋势闸门；未提供或数据不足时，
+                相对强度按中性分计，大盘趋势闸门跳过检查（不阻断信号），
+                与本仓库“单一数据源缺失不应拖垮整体流程”的降级原则一致。
+            min_liquidity_turnover: 20日平均成交额（元/股票所在市场货币单位）低于
+                此阈值时，将买入信号排除为观望。默认 0 表示不启用该闸门。
+
         Returns:
             TrendAnalysisResult 分析结果
         """
         result = TrendAnalysisResult(code=code)
-        
+
         if df is None or df.empty or len(df) < 20:
             logger.warning(f"{code} 数据不足，无法进行趋势分析")
             result.risk_factors.append("数据不足，无法完成分析")
             return result
-        
+
         # 确保数据按日期排序
         df = df.sort_values('date').reset_index(drop=True)
-        
+
         # 计算均线
         df = self._calculate_mas(df)
 
         # 计算 MACD 和 RSI
         df = self._calculate_macd(df)
         df = self._calculate_rsi(df)
+        df = self._calculate_atr(df)
 
         # 获取最新数据
         latest = df.iloc[-1]
@@ -238,6 +289,7 @@ class StockTrendAnalyzer:
         result.ma10 = float(latest['MA10'])
         result.ma20 = float(latest['MA20'])
         result.ma60 = float(latest.get('MA60', 0))
+        result.atr14 = float(latest.get('ATR14', 0) or 0)
 
         # 1. 趋势判断
         self._analyze_trend(df, result)
@@ -257,7 +309,16 @@ class StockTrendAnalyzer:
         # 6. RSI 分析
         self._analyze_rsi(df, result)
 
-        # 7. 生成买入信号
+        # 7. 相对强度分析（对基准指数）
+        self._analyze_relative_strength(df, benchmark_df, result)
+
+        # 8. 大盘趋势闸门（基准指数是否位于 MA200 下方）
+        self._check_market_gate(benchmark_df, result)
+
+        # 9. 流动性闸门（20日平均成交额）
+        self._check_liquidity_gate(df, min_liquidity_turnover, result)
+
+        # 10. 生成买入信号
         self._generate_signal(result)
 
         return result
@@ -337,7 +398,29 @@ class StockTrendAnalyzer:
             df[col_name] = rsi
 
         return df
-    
+
+    def _calculate_atr(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        计算 ATR（Average True Range，平均真实波幅）
+
+        公式（Wilder's 口径，与 RSI 保持一致）：
+        - TR = max(high-low, |high-prev_close|, |low-prev_close|)
+        - ATR = TR 的 Wilder's EMA（alpha=1/period）
+        """
+        df = df.copy()
+
+        prev_close = df['close'].shift(1)
+        tr = pd.concat([
+            df['high'] - df['low'],
+            (df['high'] - prev_close).abs(),
+            (df['low'] - prev_close).abs(),
+        ], axis=1).max(axis=1)
+
+        atr = tr.ewm(alpha=1 / self.ATR_PERIOD, adjust=False).mean()
+        df['ATR14'] = atr.fillna(0)
+
+        return df
+
     def _analyze_trend(self, df: pd.DataFrame, result: TrendAnalysisResult) -> None:
         """
         分析趋势状态
@@ -473,9 +556,10 @@ class StockTrendAnalyzer:
         if result.ma20 > 0 and price >= result.ma20:
             result.support_levels.append(result.ma20)
         
-        # 近期高点作为压力
+        # 近期高点作为压力（同时作为 trade_plan 短期目标位，无论现价是否已突破）
         if len(df) >= 20:
-            recent_high = df['high'].iloc[-20:].max()
+            recent_high = float(df['high'].iloc[-20:].max())
+            result.recent_high_20d = recent_high
             if recent_high > price:
                 result.resistance_levels.append(recent_high)
 
@@ -582,33 +666,151 @@ class StockTrendAnalyzer:
             result.rsi_status = RSIStatus.OVERSOLD
             result.rsi_signal = f"⭐ RSI超卖({rsi_mid:.1f}<30)，反弹机会大"
 
+    def _analyze_relative_strength(
+        self,
+        df: pd.DataFrame,
+        benchmark_df: Optional[pd.DataFrame],
+        result: TrendAnalysisResult,
+    ) -> None:
+        """
+        分析相对强度（个股 vs 基准指数的 N 日收益率差）
+
+        - 无基准数据或基准数据不足时：按中性分（满分一半）计，不惩罚也不奖励，
+          与本仓库“辅助数据缺失不应被解释为利好或利空”的原则一致。
+        - 跑赢基准指数达到 RS_FULL_SCORE_DIFF_PCT（默认5%）时得满分，跑输或持平得0分，
+          中间按线性插值。
+        """
+        lookback = self.RS_LOOKBACK_DAYS
+        neutral_score = 5.0  # 满分10分的一半
+
+        if len(df) < lookback + 1:
+            result.rs_return_diff = None
+            result.rs_score = neutral_score
+            return
+
+        if benchmark_df is None or benchmark_df.empty or len(benchmark_df) < lookback + 1:
+            result.rs_return_diff = None
+            result.rs_score = neutral_score
+            return
+
+        try:
+            bench = benchmark_df.sort_values('date').reset_index(drop=True)
+            stock_now = float(df['close'].iloc[-1])
+            stock_prev = float(df['close'].iloc[-1 - lookback])
+            bench_now = float(bench['close'].iloc[-1])
+            bench_prev = float(bench['close'].iloc[-1 - lookback])
+
+            if stock_prev <= 0 or bench_prev <= 0:
+                result.rs_return_diff = None
+                result.rs_score = neutral_score
+                return
+
+            stock_return = (stock_now / stock_prev - 1) * 100
+            bench_return = (bench_now / bench_prev - 1) * 100
+            diff = stock_return - bench_return
+
+            result.rs_return_diff = diff
+            score = diff / self.RS_FULL_SCORE_DIFF_PCT * 10
+            result.rs_score = max(0.0, min(10.0, score))
+        except (KeyError, IndexError, ValueError, TypeError) as e:
+            logger.warning(f"{result.code} 相对强度计算失败，按中性分处理: {e}")
+            result.rs_return_diff = None
+            result.rs_score = neutral_score
+
+    def _check_market_gate(
+        self,
+        benchmark_df: Optional[pd.DataFrame],
+        result: TrendAnalysisResult,
+    ) -> None:
+        """
+        大盘趋势闸门：基准指数收盘价低于其 MA200 时视为弱地合い，
+        触发后会在 `_generate_signal` 中将 买入/强烈买入 强制降级为观望。
+
+        无基准数据或数据不足 MA200 周期时跳过检查（不触发闸门），
+        与流动性/RS 闸门一致的“数据不足则不阻断”原则。
+        """
+        if benchmark_df is None or benchmark_df.empty:
+            return
+        if len(benchmark_df) < self.MARKET_GATE_MA_PERIOD:
+            return
+
+        try:
+            bench = benchmark_df.sort_values('date').reset_index(drop=True)
+            ma200 = bench['close'].rolling(window=self.MARKET_GATE_MA_PERIOD).mean().iloc[-1]
+            last_close = float(bench['close'].iloc[-1])
+            if pd.isna(ma200):
+                return
+            result.market_gate_checked = True
+            if last_close < float(ma200):
+                result.market_gate_triggered = True
+        except (KeyError, IndexError, ValueError, TypeError) as e:
+            logger.warning(f"{result.code} 大盘趋势闸门检查失败，跳过: {e}")
+
+    def _check_liquidity_gate(
+        self,
+        df: pd.DataFrame,
+        min_liquidity_turnover: float,
+        result: TrendAnalysisResult,
+    ) -> None:
+        """
+        流动性闸门：20日平均成交额低于阈值时，将买入信号排除为观望。
+
+        `min_liquidity_turnover <= 0` 表示不启用该闸门（默认，不配置也可运行）。
+        `amount` 列（成交额）缺失时跳过检查。
+        """
+        if 'amount' not in df.columns:
+            return
+        if len(df) < 20:
+            return
+
+        try:
+            avg_turnover = float(df['amount'].iloc[-20:].mean())
+        except (KeyError, ValueError, TypeError):
+            return
+
+        if pd.isna(avg_turnover):
+            return
+
+        result.avg_turnover_20d = avg_turnover
+
+        if min_liquidity_turnover > 0 and avg_turnover < min_liquidity_turnover:
+            result.liquidity_excluded = True
+
     def _generate_signal(self, result: TrendAnalysisResult) -> None:
         """
         生成买入信号
 
-        综合评分系统：
-        - 趋势（30分）：多头排列得分高
+        综合评分系统（满分100）：
+        - 趋势（25分）：多头排列得分高；长期下降趋势中（现价低于MA60）上限12分
         - 乖离率（20分）：接近 MA5 得分高
         - 量能（15分）：缩量回调得分高
         - 支撑（10分）：获得均线支撑得分高
-        - MACD（15分）：金叉和多头得分高
-        - RSI（10分）：超卖和强势得分高
+        - MACD（10分）：金叉和多头得分高（与趋势评分信息重叠，权重下调）
+        - RSI（10分）：40-60健康区间得分最高，>70超买或<40动能不足得0分
+          （顺势策略下不对超卖做逆势加分，避免与"多头排列才买"的原则矛盾）
+        - 相对强度（10分）：跑赢基准指数越多得分越高，无基准数据按中性分计
         """
         score = 0
         reasons = []
         risks = []
 
-        # === 趋势评分（30分）===
+        # === 趋势评分（25分，长期下降趋势中封顶12分）===
         trend_scores = {
-            TrendStatus.STRONG_BULL: 30,
-            TrendStatus.BULL: 26,
-            TrendStatus.WEAK_BULL: 18,
-            TrendStatus.CONSOLIDATION: 12,
-            TrendStatus.WEAK_BEAR: 8,
-            TrendStatus.BEAR: 4,
+            TrendStatus.STRONG_BULL: 25,
+            TrendStatus.BULL: 22,
+            TrendStatus.WEAK_BULL: 15,
+            TrendStatus.CONSOLIDATION: 10,
+            TrendStatus.WEAK_BEAR: 7,
+            TrendStatus.BEAR: 3,
             TrendStatus.STRONG_BEAR: 0,
         }
-        trend_score = trend_scores.get(result.trend_status, 12)
+        trend_score = trend_scores.get(result.trend_status, 10)
+
+        in_long_term_downtrend = result.ma60 > 0 and result.current_price < result.ma60
+        if in_long_term_downtrend and trend_score > 12:
+            trend_score = 12
+            risks.append("⚠️ 现价低于MA60，长期下降趋势尚未反转，短期反弹评分封顶")
+
         score += trend_score
 
         if result.trend_status in [TrendStatus.STRONG_BULL, TrendStatus.BULL]:
@@ -688,17 +890,17 @@ class StockTrendAnalyzer:
             score += 5
             reasons.append("✅ MA10支撑有效")
 
-        # === MACD 评分（15分）===
+        # === MACD 评分（10分，与趋势评分信息重叠，权重下调）===
         macd_scores = {
-            MACDStatus.GOLDEN_CROSS_ZERO: 15,  # 零轴上金叉最强
-            MACDStatus.GOLDEN_CROSS: 12,      # 金叉
-            MACDStatus.CROSSING_UP: 10,       # 上穿零轴
-            MACDStatus.BULLISH: 8,            # 多头
-            MACDStatus.BEARISH: 2,            # 空头
+            MACDStatus.GOLDEN_CROSS_ZERO: 10,  # 零轴上金叉最强
+            MACDStatus.GOLDEN_CROSS: 8,        # 金叉
+            MACDStatus.CROSSING_UP: 7,         # 上穿零轴
+            MACDStatus.BULLISH: 5,             # 多头
+            MACDStatus.BEARISH: 1,             # 空头
             MACDStatus.CROSSING_DOWN: 0,       # 下穿零轴
-            MACDStatus.DEATH_CROSS: 0,        # 死叉
+            MACDStatus.DEATH_CROSS: 0,         # 死叉
         }
-        macd_score = macd_scores.get(result.macd_status, 5)
+        macd_score = macd_scores.get(result.macd_status, 3)
         score += macd_score
 
         if result.macd_status in [MACDStatus.GOLDEN_CROSS_ZERO, MACDStatus.GOLDEN_CROSS]:
@@ -708,31 +910,40 @@ class StockTrendAnalyzer:
         else:
             reasons.append(result.macd_signal)
 
-        # === RSI 评分（10分）===
-        rsi_scores = {
-            RSIStatus.OVERSOLD: 10,       # 超卖最佳
-            RSIStatus.STRONG_BUY: 8,     # 强势
-            RSIStatus.NEUTRAL: 5,        # 中性
-            RSIStatus.WEAK: 3,            # 弱势
-            RSIStatus.OVERBOUGHT: 0,       # 超买最差
-        }
-        rsi_score = rsi_scores.get(result.rsi_status, 5)
+        # === RSI 评分（10分，40-60健康区间最高，不做逆势超卖加分）===
+        rsi_mid = result.rsi_12
+        if 40 <= rsi_mid <= 60:
+            rsi_score = 10
+            reasons.append(f"✅ RSI中性偏强区间({rsi_mid:.1f})，趋势健康，顺势条件成立")
+        elif 60 < rsi_mid <= 70:
+            rsi_score = 6
+            reasons.append(f"⚡ RSI偏热({rsi_mid:.1f})，趋势仍健康但接近超买")
+        elif rsi_mid > 70:
+            rsi_score = 0
+            risks.append(f"⚠️ RSI超买({rsi_mid:.1f}>70)，短期回调风险高，不追高")
+        else:
+            rsi_score = 0
+            risks.append(f"⚠️ RSI偏弱({rsi_mid:.1f}<40)，动能不足，非顺势买点")
         score += rsi_score
 
-        if result.rsi_status in [RSIStatus.OVERSOLD, RSIStatus.STRONG_BUY]:
-            reasons.append(f"✅ {result.rsi_signal}")
-        elif result.rsi_status == RSIStatus.OVERBOUGHT:
-            risks.append(f"⚠️ {result.rsi_signal}")
+        # === 相对强度评分（10分，跑赢基准指数越多得分越高）===
+        rs_score = result.rs_score
+        score += rs_score
+
+        if result.rs_return_diff is None:
+            reasons.append("ℹ️ 相对强度：无基准指数数据，按中性分计")
+        elif result.rs_return_diff > 0:
+            reasons.append(f"✅ 相对强度跑赢基准指数 {result.rs_return_diff:+.1f}%")
         else:
-            reasons.append(result.rsi_signal)
+            risks.append(f"⚠️ 相对强度跑输基准指数 {result.rs_return_diff:+.1f}%")
 
         # === 综合判断 ===
-        result.signal_score = score
+        result.signal_score = round(score)
         result.signal_reasons = reasons
         result.risk_factors = risks
 
         # 生成买入信号（与 canonical decision scale 保持一致）
-        score_signal = signal_key_for_score(score)
+        score_signal = signal_key_for_score(result.signal_score)
         if score_signal == "strong_buy" and result.trend_status in [TrendStatus.STRONG_BULL, TrendStatus.BULL]:
             result.buy_signal = BuySignal.STRONG_BUY
         elif score_signal in {"strong_buy", "buy"} and result.trend_status in [
@@ -752,6 +963,41 @@ class StockTrendAnalyzer:
             result.buy_signal = BuySignal.STRONG_SELL
         else:
             result.buy_signal = BuySignal.SELL
+
+        # === 大盘趋势闸门：弱地合いでは新規买入信号を観望に強制降格 ===
+        if result.market_gate_triggered and result.buy_signal in [BuySignal.STRONG_BUY, BuySignal.BUY]:
+            result.buy_signal = BuySignal.WAIT
+            risks.append("⚠️ 大盘趋势闸门触发：基准指数低于MA200，弱地合い下暂缓新规买入")
+
+        # === 流动性闸门：成交额不足时排除买入信号 ===
+        if result.liquidity_excluded and result.buy_signal in [BuySignal.STRONG_BUY, BuySignal.BUY]:
+            result.buy_signal = BuySignal.WAIT
+            risks.append(
+                f"⚠️ 流动性闸门触发：20日平均成交额({result.avg_turnover_20d:,.0f})低于阈值，排除买入信号"
+            )
+
+        # === 规则化交易计划（ATR/MA/近期高点驱动，纯规则计算，不经过 LLM）===
+        result.trade_plan = generate_trade_plan(
+            current_price=result.current_price,
+            ma5=result.ma5,
+            ma10=result.ma10,
+            ma20=result.ma20,
+            atr14=result.atr14,
+            recent_high_20d=result.recent_high_20d,
+            bias_ma5_pct=result.bias_ma5,
+            is_strong_buy=(result.buy_signal == BuySignal.STRONG_BUY),
+        )
+
+        # === RR 闸门：交易计划的风险回报比不足时，买入信号强制降级为观望（无视评分）===
+        if (
+            result.trade_plan is not None
+            and not result.trade_plan.rr_gate_passed
+            and result.buy_signal in [BuySignal.STRONG_BUY, BuySignal.BUY]
+        ):
+            result.buy_signal = BuySignal.WAIT
+            risks.append(
+                f"⚠️ RR闸门触发：风险回报比({result.trade_plan.risk_reward:.2f})低于阈值，暂缓买入"
+            )
     
     def format_analysis(self, result: TrendAnalysisResult) -> str:
         """

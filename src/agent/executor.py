@@ -132,6 +132,10 @@ LEGACY_DEFAULT_AGENT_SYSTEM_PROMPT = """你是一位专注于趋势交易的{mar
             "position_strategy": {{"suggested_position": "", "entry_plan": "", "risk_control": ""}},
             "action_checklist": []
         }},
+        "trade_plan": {{
+            "veto": false,
+            "veto_reason": null
+        }},
         "phase_decision": {{
             "phase_context": {{"phase": "premarket/intraday/lunch_break/closing_auction/postmarket/non_trading/unknown"}},
             "action_window": "盘前计划/盘中跟踪/午间确认/收盘前风控/盘后复盘/非交易日观察",
@@ -214,6 +218,7 @@ LEGACY_DEFAULT_AGENT_SYSTEM_PROMPT = """你是一位专注于趋势交易的{mar
 - 必须输出 `dashboard.phase_decision` 七字段；盘中/午休/临近收盘要给出当前动作、观察条件和下一次检查点。
 - 建议输出可选展示字段 `dashboard.signal_attribution` 六字段；解释推荐理由的构成，包括技术指标、新闻舆情、基本面、市场环境的贡献度，以及最强看多/看空信号。
 - 盘前、非交易日或未知阶段不得伪造今日盘中走势；quote/daily_bars/technical 存在 stale、fallback、missing、fetch_failed、partial 或 estimated 时，`confidence_level` 不得为高。
+- `dashboard.trade_plan` 的入场价/止损价/目标价/风险回报比/仓位由规则化计算生成，不由你输出，你也不得在该字段填写任何价格数字。你在该字段唯一可写的是 `veto`/`veto_reason`：仅当你判断有明确事件风险（如止损可能被触及前有业绩发布、停牌复牌、重大公告等）导致该计划不宜执行时，才设置 `veto: true` 并给出 `veto_reason`；否则保持 `veto: false, veto_reason: null`。
 
 {language_section}
 """
@@ -290,6 +295,10 @@ AGENT_SYSTEM_PROMPT = """你是一位{market_role}投资分析 Agent，拥有数
             "sniper_points": {{"ideal_buy": "", "secondary_buy": "", "stop_loss": "", "take_profit": ""}},
             "position_strategy": {{"suggested_position": "", "entry_plan": "", "risk_control": ""}},
             "action_checklist": []
+        }},
+        "trade_plan": {{
+            "veto": false,
+            "veto_reason": null
         }},
         "phase_decision": {{
             "phase_context": {{"phase": "premarket/intraday/lunch_break/closing_auction/postmarket/non_trading/unknown"}},
@@ -370,6 +379,7 @@ AGENT_SYSTEM_PROMPT = """你是一位{market_role}投资分析 Agent，拥有数
 - 必须输出 `dashboard.phase_decision` 七字段；盘中/午休/临近收盘要给出当前动作、观察条件和下一次检查点。
 - 建议输出可选展示字段 `dashboard.signal_attribution` 六字段；解释推荐理由的构成，包括技术指标、新闻舆情、基本面、市场环境的贡献度，以及最强看多/看空信号。
 - 盘前、非交易日或未知阶段不得伪造今日盘中走势；quote/daily_bars/technical 存在 stale、fallback、missing、fetch_failed、partial 或 estimated 时，`confidence_level` 不得为高。
+- `dashboard.trade_plan` 的入场价/止损价/目标价/风险回报比/仓位由规则化计算生成，不由你输出，你也不得在该字段填写任何价格数字。你在该字段唯一可写的是 `veto`/`veto_reason`：仅当你判断有明确事件风险（如止损可能被触及前有业绩发布、停牌复牌、重大公告等）导致该计划不宜执行时，才设置 `veto: true` 并给出 `veto_reason`；否则保持 `veto: false, veto_reason: null`。
 
 {language_section}
 """

@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - [改进] Web AI 建议页新增主股票上下文，复用最近分析和股票索引候选，并改进表现统计零样本说明。
 - [改进] 补充本次设置页布局收敛：移动端分类导航改为横向滚动列表并保证设置内容首屏可见，桌面端保留分类说明并收紧字段布局层级与间距，提升首屏效率与可配置信息密度。
 - [文档] 在 README 快速开始中补充行情数据源配置说明（TUSHARE_TOKEN / Longbridge），明确未配置时仍可走 AkShare、Baostock、YFinance 等免费兜底源，日志中相关提示不影响运行。同步更新docs下的中英双份 README
+- [新功能] 新增规则化交易计划 `dashboard.trade_plan`（`src/core/trade_plan.py`）：入场价/止损价/目标价/风险回报比/仓位测算全部由 ATR(14)/MA/近20日高点等 OHLCV 派生指标计算，不经过 LLM；LLM 仅可对该字段设置 `veto`/`veto_reason`（事件风险否决），不得填写价格。详见 `docs/full-guide.md#规则化交易计划trade_plan`。
+- [改进] `StockTrendAnalyzer` 评分权重调整（满分 100 不变）：趋势 30→25 分（长期下降趋势中封顶 12 分）、MACD 15→10 分、RSI 改为 40-60 区间最高分（移除超卖逆势加分），新增相对强度（对基准指数）10 分；新增风险回报比闸门（`RR_GATE_MIN_RATIO`，默认 1.5）和可选流动性闸门（`MIN_LIQUIDITY_TURNOVER`），触发时买入信号强制降级为观望。相对强度评分与大盘趋势闸门（基准指数 MA200）需调用方传入 `benchmark_df`，当前主分析流程尚未接入基准指数历史拉取，按中性/跳过路径运行。
+- [chore] 新增 `RR_GATE_MIN_RATIO`、`MIN_LIQUIDITY_TURNOVER`、`TRADE_PLAN_DEFAULT_RISK_PCT`、`TRADE_PLAN_ACCOUNT_CAPITAL` 环境变量（均有默认值，不配置也可运行），同步 `.env.example`。
 
 <!-- 新条目格式：- [类型] 描述（类型取值：新功能/改进/修复/文档/测试/chore）-->
 <!-- 每条独立一行追加到本段末尾，无需分类标题，合并时冲突最小 -->

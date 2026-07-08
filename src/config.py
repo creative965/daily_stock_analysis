@@ -836,6 +836,12 @@ class Config:
     newsnow_base_url: str = "https://newsnow.busiyi.world"  # NewsNow HTTP API base URL (数据源侧，不影响 LLM/provider base URL)
     bias_threshold: float = 5.0  # 乖离率阈值（%），超过此值提示不追高
 
+    # === 规则化交易计划（trade_plan）配置 ===
+    rr_gate_min_ratio: float = 1.5  # 风险回报比闸门阈值，低于此值买入信号强制降级为观望
+    min_liquidity_turnover: float = 0.0  # 20日平均成交额闸门（元/股票所在市场货币单位），0 表示不启用
+    trade_plan_default_risk_pct: float = 1.0  # 仓位测算默认单笔风险占总资金比例（%）
+    trade_plan_account_capital: float = 0.0  # 仓位测算默认总资金，0 表示未配置（仓位测算返回0股）
+
     # === Agent 模式配置 ===
     agent_generation_backend: str = AUTO_AGENT_BACKEND_ID
     agent_litellm_model: str = ""  # Optional Agent-only primary model; empty inherits LITELLM_MODEL
@@ -1733,6 +1739,18 @@ class Config:
             ),
             newsnow_base_url=((os.getenv('NEWSNOW_BASE_URL') or '').strip().rstrip('/') or 'https://newsnow.busiyi.world'),
             bias_threshold=parse_env_float(os.getenv('BIAS_THRESHOLD'), 5.0, field_name='BIAS_THRESHOLD', minimum=1.0),
+            rr_gate_min_ratio=parse_env_float(
+                os.getenv('RR_GATE_MIN_RATIO'), 1.5, field_name='RR_GATE_MIN_RATIO', minimum=0.1,
+            ),
+            min_liquidity_turnover=parse_env_float(
+                os.getenv('MIN_LIQUIDITY_TURNOVER'), 0.0, field_name='MIN_LIQUIDITY_TURNOVER', minimum=0.0,
+            ),
+            trade_plan_default_risk_pct=parse_env_float(
+                os.getenv('TRADE_PLAN_DEFAULT_RISK_PCT'), 1.0, field_name='TRADE_PLAN_DEFAULT_RISK_PCT', minimum=0.1, maximum=100.0,
+            ),
+            trade_plan_account_capital=parse_env_float(
+                os.getenv('TRADE_PLAN_ACCOUNT_CAPITAL'), 0.0, field_name='TRADE_PLAN_ACCOUNT_CAPITAL', minimum=0.0,
+            ),
             agent_generation_backend=agent_generation_backend,
             agent_litellm_model=agent_litellm_model,
             agent_mode=os.getenv('AGENT_MODE', 'false').lower() == 'true',

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Tests for Korean (ko) output-language directives in analysis prompts (#1614)."""
+"""Tests for Korean (ko) and Japanese (ja) output-language directives in analysis prompts (#1614)."""
 
 import unittest
 
@@ -40,6 +40,15 @@ class DecisionAgentLanguageDirectiveTestCase(unittest.TestCase):
         prompt = self._system_prompt("ko", chat=True)
         self.assertIn("항상 한국어로 답변하세요.", prompt)
 
+    def test_japanese_dashboard_directive(self) -> None:
+        prompt = self._system_prompt("ja")
+        self.assertIn("Write all human-readable JSON values in Japanese (日本語).", prompt)
+        self.assertIn("`decision_type` must remain `buy|hold|sell`.", prompt)
+
+    def test_japanese_chat_directive(self) -> None:
+        prompt = self._system_prompt("ja", chat=True)
+        self.assertIn("常に日本語で回答してください。", prompt)
+
     def test_english_directive_unchanged(self) -> None:
         prompt = self._system_prompt("en")
         self.assertIn("Write all human-readable JSON values in English.", prompt)
@@ -55,11 +64,19 @@ class StructuralLanguageRoutingTestCase(unittest.TestCase):
         self.assertEqual(normalize_analysis_context_pack_language("en"), "en")
         self.assertEqual(normalize_analysis_context_pack_language("zh"), "zh")
 
+    def test_context_pack_japanese_reuses_english_scaffolding(self) -> None:
+        self.assertEqual(normalize_analysis_context_pack_language("ja"), "en")
+
     def test_market_phase_korean_matches_english_structure(self) -> None:
         ko_section = format_market_phase_prompt_section(_phase_ctx(), report_language="ko")
         en_section = format_market_phase_prompt_section(_phase_ctx(), report_language="en")
         self.assertEqual(ko_section, en_section)
         self.assertIn("## Market Phase Context", ko_section)
+
+    def test_market_phase_japanese_matches_english_structure(self) -> None:
+        ja_section = format_market_phase_prompt_section(_phase_ctx(), report_language="ja")
+        en_section = format_market_phase_prompt_section(_phase_ctx(), report_language="en")
+        self.assertEqual(ja_section, en_section)
 
 
 if __name__ == "__main__":

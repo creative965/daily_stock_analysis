@@ -132,6 +132,17 @@ def _get_market_review_text(language: str) -> dict[str, str]:
             "kr_title": "# 한국 시황 리뷰",
             "separator": "> 다음 시장 시황 리뷰",
         }
+    if normalized == "ja":
+        return {
+            "root_title": "# 🎯 マーケットレビュー",
+            "push_title": "🎯 マーケットレビュー",
+            "cn_title": "# 中国A株マーケットレビュー",
+            "us_title": "# 米国市場マーケットレビュー",
+            "hk_title": "# 香港市場マーケットレビュー",
+            "jp_title": "# 日本市場マーケットレビュー",
+            "kr_title": "# 韓国市場マーケットレビュー",
+            "separator": "> 次回のマーケットレビュー",
+        }
     return {
         "root_title": "# 🎯 大盘复盘",
         "push_title": "🎯 大盘复盘",
@@ -789,6 +800,10 @@ def _persist_market_review_history(
             stock_name = "시황 리뷰"
             operation_advice = "리뷰 보기"
             trend_prediction = "시황 리뷰"
+        elif report_language == "ja":
+            stock_name = "マーケットレビュー"
+            operation_advice = "レビューを見る"
+            trend_prediction = "マーケットレビュー"
         else:
             stock_name = "大盘复盘"
             operation_advice = "查看复盘"
@@ -895,6 +910,7 @@ def _build_market_review_context_overview(
     label = (
         "Market review" if report_language == "en"
         else "시황 리뷰" if report_language == "ko"
+        else "マーケットレビュー" if report_language == "ja"
         else "大盘复盘"
     )
     return {
@@ -937,4 +953,6 @@ def _summarize_market_review(review_report: str, report_language: str) -> str:
         return "Market review report generated."
     if report_language == "ko":
         return "시황 리뷰 리포트가 생성되었습니다."
+    if report_language == "ja":
+        return "マーケットレビューレポートを生成しました。"
     return "大盘复盘报告已生成。"

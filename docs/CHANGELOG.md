@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 > For user-friendly release highlights, see the [GitHub Releases](https://github.com/ZhuLinsen/daily_stock_analysis/releases) page.
 
 ## [Unreleased]
+- [修复] 修复 `REPORT_LANGUAGE` 设为 `ko`（或任何 `_ACTION_LABELS`/`_SOURCE_DISPLAY_NAMES` 未覆盖的语言，含新增的 `ja`）时，`build_action_fields`/`_get_source_display_name` 对仅含 `zh`/`en` 键的字典做裸方括号取值导致 `KeyError`，使**每一支个股分析全部失败**（不计入汇总、不产出报告）的问题。`decision_action.py`、`notification.py` 改为 `.get()` 并回退英文；`_ACTION_LABELS` 补充日文条目。新增回归测试覆盖该崩溃路径。
 - [新功能] `REPORT_LANGUAGE` 新增日文（`ja`）支持，与既有 `zh`/`en`/`ko` 并列：`src/report_language.py` 全量翻译字典（术语、UI 标签、占位文案）补齐日文条目，LLM 输出语言指令（`analyzer.py` 双份 SYSTEM_PROMPT、`agent/executor.py`、`agent/agents/decision_agent.py`）新增日文分支，护栏/复盘/通知等 18 个文件中原本仅覆盖 `en`/`ko` 的结构化文案与关键词分支同步扩展到 `ja`；API 层 `report_language` 字段的 `Literal` 类型与 `docs/architecture/api_spec.json` 静态快照同步更新。Web 前端（`apps/dsa-web`）语言选择器暂未同步，仍需后续跟进。
 - [新功能] 邮件推送支持自定义 SMTP 服务器：新增 `EMAIL_SMTP_HOST` / `EMAIL_SMTP_PORT` / `EMAIL_SMTP_SSL`，用于内置域名识别（QQ/163/126/Gmail/Outlook/Sina/Sohu/Aliyun/139）之外的自定义域名邮箱；未配置时行为不变（仍按域名猜测 `smtp.<domain>:465`）。
 - [改进] GitHub Actions 每日分析工作流补齐 TickFlow 数据源环境变量映射，并收敛 README 数据源稳定性说明到完整指南。

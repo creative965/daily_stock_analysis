@@ -2101,6 +2101,19 @@ class TestNotificationServiceReportGeneration(unittest.TestCase):
         self.assertTrue(ok)
         self.assertAlmostEqual(mock_post.call_count, 4, delta=1)
 
+    @mock.patch("src.notification.get_config")
+    def test_get_source_display_name_does_not_raise_for_untranslated_language(self, mock_get_config):
+        """_SOURCE_DISPLAY_NAMES only has zh/en entries; any other supported
+        report language (ko, ja, ...) must fall back to English instead of
+        raising KeyError (regression: this crashed every single-stock report
+        render whenever REPORT_LANGUAGE was set to a language missing here)."""
+        mock_get_config.return_value = _make_config()
+        service = NotificationService()
+
+        self.assertEqual(service._get_source_display_name("tencent", "ja"), "Tencent Finance")
+        self.assertEqual(service._get_source_display_name("tencent", "zh"), "腾讯财经")
+        self.assertEqual(service._get_source_display_name("unknown_source", "ja"), "unknown_source")
+
 
 if __name__ == "__main__":
     unittest.main()

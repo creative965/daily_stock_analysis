@@ -293,6 +293,26 @@ def test_localize_action_label_uses_report_language() -> None:
     assert localize_action_label("avoid", "en") == "Avoid"
 
 
+def test_localize_action_label_does_not_raise_for_languages_without_full_translation() -> None:
+    """_ACTION_LABELS only has zh/en/ja entries; any other supported report
+    language (e.g. ko) must gracefully fall back to English instead of
+    raising KeyError (regression: build_action_fields crashed for every
+    single-stock analysis when REPORT_LANGUAGE was set to a language not
+    present in this dict)."""
+    assert localize_action_label("avoid", "ko") == "Avoid"
+
+
+def test_localize_action_label_supports_japanese() -> None:
+    assert localize_action_label("buy", "ja") == "買い"
+    assert localize_action_label("watch", "ja") == "様子見"
+
+
+def test_build_action_fields_does_not_raise_for_japanese() -> None:
+    fields = build_action_fields(operation_advice="买入", report_language="ja")
+    assert fields["action"] == "buy"
+    assert fields["action_label"] == "買い"
+
+
 def test_build_action_fields_respects_market_review_exclusion() -> None:
     fields = build_action_fields(
         operation_advice="买入",
